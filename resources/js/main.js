@@ -1,6 +1,22 @@
 // Initialize Neutralino
 Neutralino.init();
 
+// Debug Logger - simple version for main.js
+async function debugLog(message, type = 'INFO') {
+    const timestamp = new Date().toLocaleTimeString();
+    const logEntry = `[${timestamp}] [${type}] ${message}`;
+    console.log(logEntry);
+    
+    // Try Neutralino debug.log (outputs to terminal)
+    try {
+        if (Neutralino && Neutralino.debug && Neutralino.debug.log) {
+            await Neutralino.debug.log(message, type);
+        }
+    } catch (e) {
+        // Ignore
+    }
+}
+
 // Current paths for each panel
 let leftPath = '/';
 let rightPath = '/';
@@ -8,6 +24,7 @@ let rightPath = '/';
 // Kubernetes pod state
 let selectedPod = null;
 let selectedPodNamespace = null;
+let selectedContainer = null; // Selected container name for multi-container pods
 let rightPanelMode = 'pods'; // 'pods' or 'filesystem'
 
 // Selected files for copy operations
@@ -286,69 +303,40 @@ document.querySelectorAll('.btn-up').forEach(btn => {
     });
 });
 
+/**
+ * Quote a path for use in shell commands (handles spaces)
+ * @param {string} path - Path to quote
+ * @returns {string} Quoted path
+ */
+function quotePath(path) {
+    // If path already contains quotes, return as-is
+    if (path.startsWith('"') && path.endsWith('"')) {
+        return path;
+    }
+    // If path is a command like "minikube kubectl --", only quote the first part
+    if (path.includes(' kubectl')) {
+        const parts = path.split(' kubectl');
+        const firstPart = parts[0];
+        const rest = ' kubectl' + (parts[1] || '');
+        // Quote first part if it has spaces
+        if (firstPart.includes(' ')) {
+            return `"${firstPart}"${rest}`;
+        }
+        return path;
+    }
+    // If path contains spaces, wrap in quotes
+    if (path.includes(' ')) {
+        return `"${path}"`;
+    }
+    return path;
+}
+
 // Find kubectl executable path or minikube alternative
+// PRIORITIZES regular kubectl to use active cluster context
 async function findKubectlPath() {
-    // First, try minikube (since kubectl might be an alias to minikube kubectl)
-    const minikubePaths = [
-        'minikube',
-        '/usr/local/bin/minikube',
-        '/usr/bin/minikube',
-        '/opt/homebrew/bin/minikube',
-        '/snap/bin/minikube',
-        '/home/remo/.local/bin/minikube'
-    ];
+    await debugLog('[kubectl] Starting kubectl path detection...');
     
-    for (const minikubePath of minikubePaths) {
-        try {
-            const result = await Neutralino.os.execCommand(`${minikubePath} version 2>&1`);
-            if (result.exitCode === 0 || result.stdOut.includes('minikube version') || result.stdOut.includes('version:')) {
-                // Test if minikube kubectl works
-                const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
-                if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
-                    return `${minikubePath} kubectl --`;
-                }
-            }
-        } catch (e) {
-            // Continue to next path
-        }
-    }
-    
-    // Try using 'which' or 'whereis' to find minikube
-    try {
-        const whichResult = await Neutralino.os.execCommand('which minikube 2>&1');
-        if (whichResult.exitCode === 0 && whichResult.stdOut.trim()) {
-            const minikubePath = whichResult.stdOut.trim();
-            const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
-            if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
-                return `${minikubePath} kubectl --`;
-            }
-        }
-    } catch (e) {
-        // Ignore
-    }
-    
-    try {
-        const whereisResult = await Neutralino.os.execCommand('whereis minikube 2>&1');
-        if (whereisResult.exitCode === 0 && whereisResult.stdOut.includes('minikube:')) {
-            const paths = whereisResult.stdOut.split(':')[1].trim().split(/\s+/);
-            for (const minikubePath of paths) {
-                if (minikubePath) {
-                    try {
-                        const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
-                        if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
-                            return `${minikubePath} kubectl --`;
-                        }
-                    } catch (e) {
-                        // Continue to next path
-                    }
-                }
-            }
-        }
-    } catch (e) {
-        // Ignore
-    }
-    
-    // Try actual kubectl binary (not alias)
+    // FIRST: Try actual kubectl binary (prioritize regular kubectl to use active context)
     const commonPaths = [
         '/usr/local/bin/kubectl',
         '/usr/bin/kubectl',
@@ -358,11 +346,14 @@ async function findKubectlPath() {
         '/home/remo/.local/bin/kubectl'
     ];
     
-    // Try each path
+    await debugLog('[kubectl] Trying hardcoded kubectl paths...');
     for (const kubectlPath of commonPaths) {
         try {
-            const result = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+            await debugLog(`[kubectl] Testing path: ${kubectlPath}`);
+            const quotedPath = quotePath(kubectlPath);
+            const result = await Neutralino.os.execCommand(`${quotedPath} version --client 2>&1`);
             if (result.exitCode === 0 || result.stdOut.includes('Client Version')) {
+                await debugLog(`[kubectl] ✓ Found kubectl at: ${kubectlPath}`);
                 return kubectlPath;
             }
         } catch (e) {
@@ -370,19 +361,44 @@ async function findKubectlPath() {
         }
     }
     
-    // Try using 'which' or 'whereis' to find kubectl (might find the binary, not alias)
+    // Try using 'which' (Unix/Linux/Mac) or 'where' (Windows) to find kubectl
+    await debugLog('[kubectl] Trying "which kubectl"...');
     try {
         const whichResult = await Neutralino.os.execCommand('which kubectl 2>&1');
         if (whichResult.exitCode === 0 && whichResult.stdOut.trim()) {
             const kubectlPath = whichResult.stdOut.trim();
-            // Verify it's not an alias by trying to execute it
-            const testResult = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+            await debugLog(`[kubectl] Testing found path: ${kubectlPath}`);
+            const quotedPath = quotePath(kubectlPath);
+            const testResult = await Neutralino.os.execCommand(`${quotedPath} version --client 2>&1`);
             if (testResult.exitCode === 0 || testResult.stdOut.includes('Client Version')) {
+                await debugLog(`[kubectl] ✓ Found kubectl via "which": ${kubectlPath}`);
                 return kubectlPath;
             }
         }
     } catch (e) {
         // Ignore
+    }
+    
+    // Try Windows 'where' command
+    await debugLog('[kubectl] Trying "where kubectl" (Windows)...');
+    try {
+        const whereResult = await Neutralino.os.execCommand('where kubectl 2>&1');
+        if (whereResult.exitCode === 0 && whereResult.stdOut.trim()) {
+            const kubectlPath = whereResult.stdOut.trim().split('\n')[0].trim();
+            if (kubectlPath) {
+                await debugLog(`[kubectl] Testing found path: ${kubectlPath}`);
+                const quotedPath = quotePath(kubectlPath);
+                const testResult = await Neutralino.os.execCommand(`${quotedPath} version --client 2>&1`);
+                if (testResult.exitCode === 0 || testResult.stdOut.includes('Client Version')) {
+                    await debugLog(`[kubectl] ✓ Found kubectl via "where": ${kubectlPath}`);
+                    return kubectlPath;
+                } else {
+                    await debugLog(`[kubectl] Test failed: exitCode=${testResult.exitCode}, stdout=${testResult.stdOut?.substring(0, 100)}`);
+                }
+            }
+        }
+    } catch (e) {
+        await debugLog(`[kubectl] Error testing "where" result: ${e.message}`);
     }
     
     try {
@@ -392,8 +408,11 @@ async function findKubectlPath() {
             for (const kubectlPath of paths) {
                 if (kubectlPath) {
                     try {
-                        const testResult = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+                        await debugLog(`[kubectl] Testing path from whereis: ${kubectlPath}`);
+                        const quotedPath = quotePath(kubectlPath);
+                        const testResult = await Neutralino.os.execCommand(`${quotedPath} version --client 2>&1`);
                         if (testResult.exitCode === 0 || testResult.stdOut.includes('Client Version')) {
+                            await debugLog(`[kubectl] ✓ Found kubectl via "whereis": ${kubectlPath}`);
                             return kubectlPath;
                         }
                     } catch (e) {
@@ -406,39 +425,78 @@ async function findKubectlPath() {
         // Ignore
     }
     
+    // FALLBACK: Try minikube (only if regular kubectl not found)
+    await debugLog('[kubectl] Regular kubectl not found, trying minikube as fallback...');
+    const minikubePaths = [
+        'minikube',
+        '/usr/local/bin/minikube',
+        '/usr/bin/minikube',
+        '/opt/homebrew/bin/minikube',
+        '/snap/bin/minikube',
+        '/home/remo/.local/bin/minikube'
+    ];
+    
+    for (const minikubePath of minikubePaths) {
+        try {
+            await debugLog(`[kubectl] Testing minikube path: ${minikubePath}`);
+            const result = await Neutralino.os.execCommand(`${minikubePath} version 2>&1`);
+            if (result.exitCode === 0 || result.stdOut.includes('minikube version') || result.stdOut.includes('version:')) {
+                const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
+                if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
+                    const minikubeKubectlPath = `${minikubePath} kubectl --`;
+                    await debugLog(`[kubectl] ✓ Found minikube kubectl at: ${minikubeKubectlPath}`);
+                    return minikubeKubectlPath;
+                }
+            }
+        } catch (e) {
+            // Continue to next path
+        }
+    }
+    
+    await debugLog('[kubectl] ✗ kubectl not found', 'ERROR');
     return null;
 }
 
 // Load pods list
 async function loadPods() {
     const fileList = document.getElementById('rightFileList');
+    if (!fileList) {
+        await debugLog('[podManager] ERROR: rightFileList element not found!', 'ERROR');
+        return;
+    }
+    
     fileList.innerHTML = '<div class="loading">Loading pods...</div>';
+    await debugLog('[podManager] Starting loadPods()...');
     
     try {
-        // Find kubectl path (or minikube alternative)
+        // Find kubectl path
+        await debugLog('[podManager] Finding kubectl path...');
         const kubectlPath = await findKubectlPath();
         if (!kubectlPath) {
+            await debugLog('[podManager] ✗ kubectl path not found', 'ERROR');
             throw new Error('kubectl or minikube is not installed or not found in PATH');
         }
+        await debugLog(`[podManager] ✓ Using kubectl path: ${kubectlPath}`);
         
         // Execute kubectl get pods command with all namespaces
-        // Redirect stderr to stdout to ensure we capture all output
-        const command = `${kubectlPath} get pods --all-namespaces -o json 2>&1`;
-        const result = await Neutralino.os.execCommand(command);
+        const command = `get pods --all-namespaces -o json`;
+        const quotedKubectlPath = quotePath(kubectlPath);
+        const fullCommand = `${quotedKubectlPath} ${command} 2>&1`;
+        await debugLog(`[podManager] Executing: ${fullCommand}`);
+        const result = await Neutralino.os.execCommand(fullCommand);
         
-        // Log result for debugging
-        console.log('kubectl result:', { 
-            exitCode: result.exitCode, 
-            stdout: result.stdOut ? result.stdOut.substring(0, 100) : 'undefined',
-            stderr: result.stdErr ? result.stdErr.substring(0, 100) : 'undefined'
-        });
+        await debugLog(`[podManager] Command result: exitCode=${result.exitCode}, stdout length=${result.stdOut?.length || 0}, stderr length=${result.stdErr?.length || 0}`);
         
         if (result.exitCode !== 0) {
             const errorMsg = result.stdErr || result.stdOut || 'Failed to get pods';
+            await debugLog(`[podManager] ✗ kubectl command failed: ${errorMsg}`, 'ERROR');
             if (errorMsg.includes('Unable to connect') || errorMsg.includes('connection refused')) {
                 throw new Error('Cannot connect to Kubernetes cluster. Check your kubeconfig.');
             } else if (errorMsg.includes('command not found') || errorMsg.includes('not found')) {
                 throw new Error('kubectl is not installed or not found in PATH');
+            } else if (errorMsg.includes('no server found for cluster')) {
+                await debugLog(`[podManager] Cluster context error. Try: kubectl config get-contexts`, 'WARNING');
+                throw new Error(`Cluster connection error: ${errorMsg}`);
             } else {
                 throw new Error(errorMsg);
             }
@@ -518,6 +576,176 @@ function createPodIcon() {
 }
 
 // Create a pod item element
+/**
+ * Show container selection dialog for pods with multiple containers
+ * @param {Array} allContainers - All containers (including init containers)
+ * @param {Array} regularContainers - Regular (non-init) containers
+ * @returns {Promise<string|null>} Selected container name or null if cancelled
+ */
+async function showContainerSelectionDialog(allContainers, regularContainers) {
+    return new Promise((resolve) => {
+        // Create modal overlay
+        const overlay = document.createElement('div');
+        overlay.style.cssText = `
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 10000;
+        `;
+        
+        // Create dialog
+        const dialog = document.createElement('div');
+        dialog.style.cssText = `
+            background: white;
+            border-radius: 8px;
+            padding: 24px;
+            min-width: 400px;
+            max-width: 600px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+        `;
+        
+        const title = document.createElement('h3');
+        title.textContent = 'Select Container';
+        title.style.cssText = 'margin: 0 0 16px 0; font-size: 18px; font-weight: 600;';
+        
+        const message = document.createElement('p');
+        message.textContent = 'This pod has multiple containers. Please select which container you want to browse:';
+        message.style.cssText = 'margin: 0 0 16px 0; color: #666; font-size: 14px;';
+        
+        const containerList = document.createElement('div');
+        containerList.style.cssText = 'margin-bottom: 16px;';
+        
+        // Show regular containers first, then init containers
+        regularContainers.forEach(container => {
+            const item = document.createElement('div');
+            item.style.cssText = `
+                padding: 12px;
+                border: 1px solid #ddd;
+                border-radius: 4px;
+                margin-bottom: 8px;
+                cursor: pointer;
+                transition: all 0.2s;
+            `;
+            item.onmouseover = () => {
+                item.style.background = '#f0f0f0';
+                item.style.borderColor = '#007acc';
+            };
+            item.onmouseout = () => {
+                item.style.background = 'white';
+                item.style.borderColor = '#ddd';
+            };
+            
+            const name = document.createElement('div');
+            name.textContent = container.name;
+            name.style.cssText = 'font-weight: 600; margin-bottom: 4px;';
+            
+            const image = document.createElement('div');
+            image.textContent = `Image: ${container.image || 'N/A'}`;
+            image.style.cssText = 'font-size: 12px; color: #666;';
+            
+            item.appendChild(name);
+            item.appendChild(image);
+            
+            item.addEventListener('click', () => {
+                overlay.remove();
+                resolve(container.name);
+            });
+            
+            containerList.appendChild(item);
+        });
+        
+        // Show init containers separately if any
+        const initContainers = allContainers.filter(c => !regularContainers.find(rc => rc.name === c.name));
+        if (initContainers.length > 0) {
+            const initLabel = document.createElement('div');
+            initLabel.textContent = 'Init Containers:';
+            initLabel.style.cssText = 'font-weight: 600; margin-top: 16px; margin-bottom: 8px; color: #999; font-size: 12px;';
+            containerList.appendChild(initLabel);
+            
+            initContainers.forEach(container => {
+                const item = document.createElement('div');
+                item.style.cssText = `
+                    padding: 12px;
+                    border: 1px solid #ddd;
+                    border-radius: 4px;
+                    margin-bottom: 8px;
+                    cursor: pointer;
+                    transition: all 0.2s;
+                    opacity: 0.7;
+                `;
+                item.onmouseover = () => {
+                    item.style.background = '#f0f0f0';
+                    item.style.borderColor = '#007acc';
+                };
+                item.onmouseout = () => {
+                    item.style.background = 'white';
+                    item.style.borderColor = '#ddd';
+                };
+                
+                const name = document.createElement('div');
+                name.textContent = `${container.name} (init)`;
+                name.style.cssText = 'font-weight: 600; margin-bottom: 4px;';
+                
+                const image = document.createElement('div');
+                image.textContent = `Image: ${container.image || 'N/A'}`;
+                image.style.cssText = 'font-size: 12px; color: #666;';
+                
+                item.appendChild(name);
+                item.appendChild(image);
+                
+                item.addEventListener('click', () => {
+                    overlay.remove();
+                    resolve(container.name);
+                });
+                
+                containerList.appendChild(item);
+            });
+        }
+        
+        const cancelBtn = document.createElement('button');
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.style.cssText = `
+            padding: 8px 16px;
+            background: #f0f0f0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        `;
+        cancelBtn.onmouseover = () => {
+            cancelBtn.style.background = '#e0e0e0';
+        };
+        cancelBtn.onmouseout = () => {
+            cancelBtn.style.background = '#f0f0f0';
+        };
+        cancelBtn.addEventListener('click', () => {
+            overlay.remove();
+            resolve(null);
+        });
+        
+        // Close on overlay click
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) {
+                overlay.remove();
+                resolve(null);
+            }
+        });
+        
+        dialog.appendChild(title);
+        dialog.appendChild(message);
+        dialog.appendChild(containerList);
+        dialog.appendChild(cancelBtn);
+        overlay.appendChild(dialog);
+        document.body.appendChild(overlay);
+    });
+}
+
 function createPodItem(pod) {
     const item = document.createElement('div');
     item.className = 'pod-item';
@@ -549,9 +777,31 @@ function createPodItem(pod) {
         });
         item.classList.add('selected');
         
-        // Set selected pod and namespace, switch to filesystem mode
+        // Set selected pod and namespace
         selectedPod = pod.metadata.name;
         selectedPodNamespace = pod.metadata.namespace || 'default';
+        
+        // Get containers from pod spec
+        const containers = pod.spec?.containers || [];
+        const initContainers = pod.spec?.initContainers || [];
+        const allContainers = [...containers, ...initContainers];
+        
+        // If multiple containers, show selection dialog
+        if (allContainers.length > 1) {
+            selectedContainer = await showContainerSelectionDialog(allContainers, containers);
+            if (!selectedContainer) {
+                // User cancelled, don't switch to filesystem mode
+                item.classList.remove('selected');
+                return;
+            }
+        } else if (allContainers.length === 1) {
+            // Single container, use it automatically
+            selectedContainer = allContainers[0].name;
+        } else {
+            // No containers found (shouldn't happen, but handle gracefully)
+            selectedContainer = null;
+        }
+        
         rightPanelMode = 'filesystem';
         
         // Update UI
@@ -586,8 +836,9 @@ async function loadPodDirectory(path) {
         
         // Execute kubectl exec to list directory
         // Try multiple approaches for maximum compatibility
-        // Include namespace to ensure we're accessing the correct pod
+        // Include namespace and container to ensure we're accessing the correct pod/container
         const namespaceFlag = selectedPodNamespace ? `-n ${selectedPodNamespace}` : '';
+        const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
         
         // Escape the path properly for shell
         const escapedPath = path.replace(/'/g, "'\\''");
@@ -610,7 +861,10 @@ async function loadPodDirectory(path) {
         let lastError = null;
         
         for (const attempt of commandAttempts) {
-            const command = `${kubectlPath} exec ${namespaceFlag} ${selectedPod} -- ${attempt.cmd}`.trim();
+            const quotedKubectlPath = quotePath(kubectlPath);
+            // Build command with proper spacing
+            const flags = [namespaceFlag, containerFlag].filter(f => f).join(' ');
+            const command = `${quotedKubectlPath} exec ${flags} ${selectedPod} -- ${attempt.cmd}`.trim();
             console.log(`Trying ${attempt.name}:`, command);
             
             try {
@@ -890,7 +1144,8 @@ function updateRightPanelUI() {
     
     if (rightPanelMode === 'filesystem' && selectedPod) {
         const namespaceDisplay = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
-        title.textContent = `Pod: ${namespaceDisplay}${selectedPod}`;
+        const containerDisplay = selectedContainer ? ` [${selectedContainer}]` : '';
+        title.textContent = `Pod: ${namespaceDisplay}${selectedPod}${containerDisplay}`;
         pathBar.style.display = 'block';
         connectBtn.style.display = 'flex';
         if (upButton) upButton.style.display = 'flex';
@@ -994,9 +1249,15 @@ async function copyToPod(localFilePath, podDestinationPath) {
         }
         
         // Build kubectl cp command
-        // Format: kubectl cp <local-path> <namespace>/<pod>:<pod-path>
+        // Format: kubectl cp <local-path> <namespace>/<pod>:<pod-path> -c <container>
         const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
-        const command = `${kubectlPath} cp "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`;
+        const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
+        const quotedKubectlPath = quotePath(kubectlPath);
+        // Build command with proper spacing
+        const flags = containerFlag ? containerFlag : '';
+        const command = flags 
+            ? `${quotedKubectlPath} cp ${flags} "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim()
+            : `${quotedKubectlPath} cp "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim();
         
         console.log('Copying to pod:', command);
         const result = await Neutralino.os.execCommand(command);
@@ -1050,9 +1311,15 @@ async function copyFromPod(podFilePath, localDestinationPath) {
         }
         
         // Build kubectl cp command
-        // Format: kubectl cp <namespace>/<pod>:<pod-path> <local-path>
+        // Format: kubectl cp <namespace>/<pod>:<pod-path> <local-path> -c <container>
         const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
-        const command = `${kubectlPath} cp ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`;
+        const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
+        const quotedKubectlPath = quotePath(kubectlPath);
+        // Build command with proper spacing
+        const flags = containerFlag ? containerFlag : '';
+        const command = flags
+            ? `${quotedKubectlPath} cp ${flags} ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim()
+            : `${quotedKubectlPath} cp ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim();
         
         console.log('Copying from pod:', command);
         const result = await Neutralino.os.execCommand(command);
@@ -1095,6 +1362,7 @@ document.querySelectorAll('.btn-refresh').forEach(btn => {
 document.getElementById('btnConnect').addEventListener('click', async () => {
     selectedPod = null;
     selectedPodNamespace = null;
+    selectedContainer = null;
     rightPanelMode = 'pods';
     rightPath = '/';
     selectedRightFile = null;

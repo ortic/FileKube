@@ -10,40 +10,55 @@ import { updateBreadcrumb } from '../ui/breadcrumb.js';
 import { appState } from '../../state/appState.js';
 import { PANEL_MODES, ENTRY_TYPES } from '../../config/constants.js';
 import { showStatus } from '../ui/status.js';
+import { debugLog } from '../utils/debugLogger.js';
+
+// Alias for convenience
+const log = debugLog;
 
 /**
  * Load pods list
  */
 export async function loadPods() {
     const fileList = document.getElementById('rightFileList');
-    if (!fileList) return;
+    if (!fileList) {
+        await log('[podManager] ERROR: rightFileList element not found!', 'ERROR');
+        return;
+    }
     
     showLoading('right', 'Loading pods...');
+    await log('[podManager] Starting loadPods()...');
     
     try {
         // Find kubectl path
+        await log('[podManager] Finding kubectl path...');
         const kubectlPath = await findKubectlPath();
         if (!kubectlPath) {
+            await log('[podManager] ✗ kubectl path not found', 'ERROR');
             throw new Error('kubectl or minikube is not installed or not found in PATH');
         }
+        await log(`[podManager] ✓ Using kubectl path: ${kubectlPath}`);
         
         // Execute kubectl get pods command with all namespaces
         const command = `get pods --all-namespaces -o json`;
+        await log(`[podManager] Executing: kubectl ${command}`);
         const result = await executeKubectlCommand(kubectlPath, command);
         
         // Log result for debugging
-        console.log('kubectl result:', { 
-            exitCode: result.exitCode, 
-            stdout: result.stdOut ? result.stdOut.substring(0, 100) : 'undefined',
-            stderr: result.stdErr ? result.stdErr.substring(0, 100) : 'undefined'
-        });
+        await log(`[podManager] kubectl result: exitCode=${result.exitCode}, stdout length=${result.stdOut?.length || 0}, stderr length=${result.stdErr?.length || 0}`);
         
         if (result.exitCode !== 0) {
             const errorMsg = result.stdErr || result.stdOut || 'Failed to get pods';
+            await log(`[podManager] ✗ kubectl command failed with exit code ${result.exitCode}`, 'ERROR');
+            await log(`[podManager] Full error message: ${errorMsg}`, 'ERROR');
             if (errorMsg.includes('Unable to connect') || errorMsg.includes('connection refused')) {
                 throw new Error('Cannot connect to Kubernetes cluster. Check your kubeconfig.');
             } else if (errorMsg.includes('command not found') || errorMsg.includes('not found')) {
                 throw new Error('kubectl is not installed or not found in PATH');
+            } else if (errorMsg.includes('no server found for cluster')) {
+                await log(`[podManager] Cluster context error detected. This usually means kubectl is trying to use a cluster that doesn't exist.`, 'WARNING');
+                await log(`[podManager] Try running: kubectl config get-contexts (to see available contexts)`, 'WARNING');
+                await log(`[podManager] Try running: kubectl config use-context <context-name> (to switch context)`, 'WARNING');
+                throw new Error(`Cluster connection error: ${errorMsg}`);
             } else {
                 throw new Error(errorMsg);
             }
