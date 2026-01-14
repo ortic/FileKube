@@ -5,7 +5,7 @@
   "main": "resources/js/main.js",
   "scripts": {
     "start": "neu run",
-    "build": "neu build"
+    "build": "neu build --embed-resources"
   },
   "keywords": [
     "neutralino",
@@ -15,7 +15,7 @@
   "author": "",
   "license": "MIT",
   "devDependencies": {
-    "@neutralinojs/neu": "^10.0.0",
+    "@neutralinojs/neu": "^11.6.0",
     "sharp": "^0.34.5"
   }
 }
