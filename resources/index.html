@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Kube File Manager</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="file-manager">
+        <div class="panel left-panel">
+            <div class="panel-header">
+                <h3>Local File System</h3>
+                <div class="header-buttons">
+                    <button class="btn-up" data-panel="left" title="Go to parent folder">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M7.41 15.41L12 10.83L16.59 15.41L18 14L12 8L6 14L7.41 15.41Z" fill="currentColor"/>
+                        </svg>
+                    </button>
+                    <button class="btn-refresh" data-panel="left" title="Refresh">↻</button>
+                </div>
+            </div>
+            <div class="path-bar">
+                <div class="path-text" id="leftPath">/</div>
+            </div>
+            <div class="file-list" id="leftFileList">
+                <div class="loading">Loading...</div>
+            </div>
+        </div>
+        
+        <div class="center-panel">
+            <button class="btn-copy-center btn-copy-left" data-panel="right" data-direction="from-pod" title="Download from pod" style="display: none;">
+                <span class="arrow-left">←</span>
+            </button>
+            <button class="btn-copy-center btn-copy-right" data-panel="left" data-direction="to-pod" title="Upload to pod" style="display: none;">
+                <span class="arrow-right">→</span>
+            </button>
+        </div>
+        
+        <div class="panel right-panel">
+            <div class="panel-header">
+                <h3 id="rightPanelTitle">Kubernetes Pods</h3>
+                <div class="header-buttons">
+                    <button class="btn-connect" id="btnConnect" title="Disconnect from pod" style="display: none;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M17 7h-4v2h4c1.65 0 3 1.35 3 3s-1.35 3-3 3h-4v2h4c2.76 0 5-2.24 5-5s-2.24-5-5-5zm-6 8H7c-1.65 0-3-1.35-3-3s1.35-3 3-3h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-2zm-3-4h8v2H8z" fill="currentColor"/>
+                        </svg>
+                    </button>
+                    <button class="btn-up" data-panel="right" title="Go to parent folder" style="display: none;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M7.41 15.41L12 10.83L16.59 15.41L18 14L12 8L6 14L7.41 15.41Z" fill="currentColor"/>
+                        </svg>
+                    </button>
+                    <button class="btn-refresh" data-panel="right" title="Refresh">↻</button>
+                </div>
+            </div>
+            <div class="path-bar" id="rightPathBar" style="display: none;">
+                <div class="path-text" id="rightPath">/</div>
+            </div>
+            <div class="file-list" id="rightFileList">
+                <div class="loading">Loading pods...</div>
+            </div>
+        </div>
+    </div>
+    <div id="statusMessage" class="status-message" style="display: none;"></div>
+    
+    <!-- Resize handles -->
+    <div class="resize-handle resize-handle-top"></div>
+    <div class="resize-handle resize-handle-right"></div>
+    <div class="resize-handle resize-handle-bottom"></div>
+    <div class="resize-handle resize-handle-left"></div>
+    <div class="resize-handle resize-handle-top-left"></div>
+    <div class="resize-handle resize-handle-top-right"></div>
+    <div class="resize-handle resize-handle-bottom-left"></div>
+    <div class="resize-handle resize-handle-bottom-right"></div>
+    
+    <script src="js/neutralino.js"></script>
+    <script src="js/main.js"></script>
+</body>
+</html>
+

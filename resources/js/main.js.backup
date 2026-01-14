@@ -1,0 +1,1134 @@
+// Initialize Neutralino
+Neutralino.init();
+
+// Current paths for each panel
+let leftPath = '/';
+let rightPath = '/';
+
+// Kubernetes pod state
+let selectedPod = null;
+let selectedPodNamespace = null;
+let rightPanelMode = 'pods'; // 'pods' or 'filesystem'
+
+// Selected files for copy operations
+let selectedLeftFile = null;
+let selectedRightFile = null;
+
+// Handle window close
+Neutralino.events.on("windowClose", () => {
+    Neutralino.app.exit();
+});
+
+// Initialize file manager when ready
+Neutralino.events.on("ready", async () => {
+    console.log("Neutralino is ready!");
+    await loadDirectory('left', leftPath);
+    await loadPods();
+    setupCopyButtons();
+});
+
+// Load directory contents for a panel
+async function loadDirectory(panel, path) {
+    // Handle right panel differently if in pod mode
+    if (panel === 'right' && rightPanelMode === 'filesystem' && selectedPod) {
+        await loadPodDirectory(path);
+        return;
+    }
+    
+    const fileList = document.getElementById(`${panel}FileList`);
+    const pathText = document.getElementById(`${panel}Path`);
+    const upButton = document.querySelector(`.btn-up[data-panel="${panel}"]`);
+    
+    fileList.innerHTML = '<div class="loading">Loading...</div>';
+    
+    try {
+        // Normalize path
+        if (!path || path === '') {
+            path = '/';
+        }
+        
+        // Read directory
+        const entries = await Neutralino.filesystem.readDirectory(path);
+        
+        // Update path display with clickable breadcrumb
+        updateBreadcrumb(panel, path);
+        
+        // Store current path
+        if (panel === 'left') {
+            leftPath = path;
+        } else {
+            rightPath = path;
+        }
+        
+        // Enable/disable up button based on whether we're at root
+        if (upButton) {
+            upButton.disabled = path === '/';
+        }
+        
+        // Clear and populate file list
+        fileList.innerHTML = '';
+        
+        if (entries.length === 0) {
+            fileList.innerHTML = '<div class="empty">Directory is empty</div>';
+            return;
+        }
+        
+        // Sort: directories first, then files
+        entries.sort((a, b) => {
+            if (a.type === 'DIRECTORY' && b.type !== 'DIRECTORY') return -1;
+            if (a.type !== 'DIRECTORY' && b.type === 'DIRECTORY') return 1;
+            return a.entry.localeCompare(b.entry);
+        });
+        
+        // Create file items
+        entries.forEach(entry => {
+            const item = createFileItem(entry, panel, path);
+            fileList.appendChild(item);
+        });
+        
+    } catch (err) {
+        console.error(`Error loading directory ${path}:`, err);
+        fileList.innerHTML = `<div class="error">Error: ${err.message || 'Failed to read directory'}</div>`;
+    }
+}
+
+// Create SVG icon for folder
+function createFolderIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M10 4H4c-1.11 0-2 .89-2 2v12c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2h-8l-2-2z');
+    path.setAttribute('fill', '#FFA726');
+    
+    svg.appendChild(path);
+    return svg;
+}
+
+// Create SVG icon for file
+function createFileIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z');
+    path.setAttribute('fill', '#42A5F5');
+    
+    svg.appendChild(path);
+    return svg;
+}
+
+// Create a file item element
+function createFileItem(entry, panel, currentPath) {
+    const item = document.createElement('div');
+    item.className = `file-item ${entry.type === 'DIRECTORY' ? 'directory' : ''}`;
+    
+    const icon = document.createElement('span');
+    icon.className = `file-icon ${entry.type === 'DIRECTORY' ? 'folder-icon' : 'file-icon'}`;
+    
+    if (entry.type === 'DIRECTORY') {
+        icon.appendChild(createFolderIcon());
+    } else {
+        icon.appendChild(createFileIcon());
+    }
+    
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    name.textContent = entry.entry;
+    
+    const size = document.createElement('span');
+    size.className = 'file-size';
+    if (entry.type === 'FILE' && entry.size !== undefined) {
+        size.textContent = formatFileSize(entry.size);
+    }
+    
+    item.appendChild(icon);
+    item.appendChild(name);
+    item.appendChild(size);
+    
+    // Handle click
+    item.addEventListener('click', async () => {
+        if (entry.type === 'DIRECTORY') {
+            // Clear selection when navigating
+            if (panel === 'left') {
+                selectedLeftFile = null;
+            } else {
+                selectedRightFile = null;
+            }
+            updateCopyButtons();
+            
+            // Navigate into directory
+            const newPath = currentPath === '/' 
+                ? `/${entry.entry}` 
+                : `${currentPath}/${entry.entry}`;
+            await loadDirectory(panel, newPath);
+        } else {
+            // Select file (toggle selection)
+            document.querySelectorAll(`#${panel}FileList .file-item`).forEach(el => {
+                el.classList.remove('selected');
+            });
+            item.classList.add('selected');
+            
+            // Store selected file path
+            const filePath = currentPath === '/' 
+                ? `/${entry.entry}` 
+                : `${currentPath}/${entry.entry}`;
+            
+            if (panel === 'left') {
+                selectedLeftFile = filePath;
+                updateCopyButtons();
+            } else {
+                selectedRightFile = filePath;
+                updateCopyButtons();
+            }
+        }
+    });
+    
+    // Handle double click for directories
+    if (entry.type === 'DIRECTORY') {
+        item.addEventListener('dblclick', async () => {
+            const newPath = currentPath === '/' 
+                ? `/${entry.entry}` 
+                : `${currentPath}/${entry.entry}`;
+            await loadDirectory(panel, newPath);
+        });
+    }
+    
+    return item;
+}
+
+// Format file size
+function formatFileSize(bytes) {
+    if (bytes === 0) return '0 B';
+    const k = 1024;
+    const sizes = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
+}
+
+// Update breadcrumb navigation
+function updateBreadcrumb(panel, path) {
+    const pathText = document.getElementById(`${panel}Path`);
+    pathText.innerHTML = '';
+    
+    if (path === '/') {
+        const segment = document.createElement('span');
+        segment.className = 'path-segment active';
+        segment.textContent = '/';
+        pathText.appendChild(segment);
+        return;
+    }
+    
+    // Split path into segments
+    const segments = path.split('/').filter(s => s !== '');
+    
+    // Add root segment
+    const rootSegment = document.createElement('span');
+    rootSegment.className = 'path-segment';
+    rootSegment.textContent = '/';
+    rootSegment.addEventListener('click', () => loadDirectory(panel, '/'));
+    pathText.appendChild(rootSegment);
+    
+    // Add path segments
+    segments.forEach((segmentName, index) => {
+        // Add separator between segments (not after root, and not before first segment)
+        if (index > 0) {
+            const separator = document.createElement('span');
+            separator.className = 'path-separator';
+            separator.textContent = '/';
+            pathText.appendChild(separator);
+        }
+        
+        // Build path up to this segment
+        const segmentPath = '/' + segments.slice(0, index + 1).join('/');
+        
+        // Create segment
+        const segment = document.createElement('span');
+        segment.className = index === segments.length - 1 ? 'path-segment active' : 'path-segment';
+        segment.textContent = segmentName;
+        
+        // Make clickable if not the last (active) segment
+        if (index < segments.length - 1) {
+            segment.addEventListener('click', () => loadDirectory(panel, segmentPath));
+        }
+        
+        pathText.appendChild(segment);
+    });
+}
+
+// Go up button handlers
+document.querySelectorAll('.btn-up').forEach(btn => {
+    btn.addEventListener('click', async () => {
+        const panel = btn.getAttribute('data-panel');
+        const currentPath = panel === 'left' ? leftPath : rightPath;
+        
+        if (panel === 'right' && rightPanelMode === 'filesystem' && selectedPod) {
+            // Handle pod filesystem navigation
+            if (currentPath !== '/') {
+                const parentPath = currentPath.substring(0, currentPath.lastIndexOf('/')) || '/';
+                await loadPodDirectory(parentPath);
+            }
+        } else {
+            // Handle local filesystem navigation
+            if (currentPath !== '/') {
+                const parentPath = currentPath.substring(0, currentPath.lastIndexOf('/')) || '/';
+                await loadDirectory(panel, parentPath);
+            }
+        }
+    });
+});
+
+// Find kubectl executable path or minikube alternative
+async function findKubectlPath() {
+    // First, try minikube (since kubectl might be an alias to minikube kubectl)
+    const minikubePaths = [
+        'minikube',
+        '/usr/local/bin/minikube',
+        '/usr/bin/minikube',
+        '/opt/homebrew/bin/minikube',
+        '/snap/bin/minikube',
+        '/home/remo/.local/bin/minikube'
+    ];
+    
+    for (const minikubePath of minikubePaths) {
+        try {
+            const result = await Neutralino.os.execCommand(`${minikubePath} version 2>&1`);
+            if (result.exitCode === 0 || result.stdOut.includes('minikube version') || result.stdOut.includes('version:')) {
+                // Test if minikube kubectl works
+                const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
+                if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
+                    return `${minikubePath} kubectl --`;
+                }
+            }
+        } catch (e) {
+            // Continue to next path
+        }
+    }
+    
+    // Try using 'which' or 'whereis' to find minikube
+    try {
+        const whichResult = await Neutralino.os.execCommand('which minikube 2>&1');
+        if (whichResult.exitCode === 0 && whichResult.stdOut.trim()) {
+            const minikubePath = whichResult.stdOut.trim();
+            const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
+            if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
+                return `${minikubePath} kubectl --`;
+            }
+        }
+    } catch (e) {
+        // Ignore
+    }
+    
+    try {
+        const whereisResult = await Neutralino.os.execCommand('whereis minikube 2>&1');
+        if (whereisResult.exitCode === 0 && whereisResult.stdOut.includes('minikube:')) {
+            const paths = whereisResult.stdOut.split(':')[1].trim().split(/\s+/);
+            for (const minikubePath of paths) {
+                if (minikubePath) {
+                    try {
+                        const kubectlTest = await Neutralino.os.execCommand(`${minikubePath} kubectl -- version --client 2>&1`);
+                        if (kubectlTest.exitCode === 0 || kubectlTest.stdOut.includes('Client Version')) {
+                            return `${minikubePath} kubectl --`;
+                        }
+                    } catch (e) {
+                        // Continue to next path
+                    }
+                }
+            }
+        }
+    } catch (e) {
+        // Ignore
+    }
+    
+    // Try actual kubectl binary (not alias)
+    const commonPaths = [
+        '/usr/local/bin/kubectl',
+        '/usr/bin/kubectl',
+        '/opt/homebrew/bin/kubectl',
+        '/snap/bin/kubectl',
+        '/usr/local/go/bin/kubectl',
+        '/home/remo/.local/bin/kubectl'
+    ];
+    
+    // Try each path
+    for (const kubectlPath of commonPaths) {
+        try {
+            const result = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+            if (result.exitCode === 0 || result.stdOut.includes('Client Version')) {
+                return kubectlPath;
+            }
+        } catch (e) {
+            // Continue to next path
+        }
+    }
+    
+    // Try using 'which' or 'whereis' to find kubectl (might find the binary, not alias)
+    try {
+        const whichResult = await Neutralino.os.execCommand('which kubectl 2>&1');
+        if (whichResult.exitCode === 0 && whichResult.stdOut.trim()) {
+            const kubectlPath = whichResult.stdOut.trim();
+            // Verify it's not an alias by trying to execute it
+            const testResult = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+            if (testResult.exitCode === 0 || testResult.stdOut.includes('Client Version')) {
+                return kubectlPath;
+            }
+        }
+    } catch (e) {
+        // Ignore
+    }
+    
+    try {
+        const whereisResult = await Neutralino.os.execCommand('whereis kubectl 2>&1');
+        if (whereisResult.exitCode === 0 && whereisResult.stdOut.includes('kubectl:')) {
+            const paths = whereisResult.stdOut.split(':')[1].trim().split(/\s+/);
+            for (const kubectlPath of paths) {
+                if (kubectlPath) {
+                    try {
+                        const testResult = await Neutralino.os.execCommand(`${kubectlPath} version --client 2>&1`);
+                        if (testResult.exitCode === 0 || testResult.stdOut.includes('Client Version')) {
+                            return kubectlPath;
+                        }
+                    } catch (e) {
+                        // Continue to next path
+                    }
+                }
+            }
+        }
+    } catch (e) {
+        // Ignore
+    }
+    
+    return null;
+}
+
+// Load pods list
+async function loadPods() {
+    const fileList = document.getElementById('rightFileList');
+    fileList.innerHTML = '<div class="loading">Loading pods...</div>';
+    
+    try {
+        // Find kubectl path (or minikube alternative)
+        const kubectlPath = await findKubectlPath();
+        if (!kubectlPath) {
+            throw new Error('kubectl or minikube is not installed or not found in PATH');
+        }
+        
+        // Execute kubectl get pods command with all namespaces
+        // Redirect stderr to stdout to ensure we capture all output
+        const command = `${kubectlPath} get pods --all-namespaces -o json 2>&1`;
+        const result = await Neutralino.os.execCommand(command);
+        
+        // Log result for debugging
+        console.log('kubectl result:', { 
+            exitCode: result.exitCode, 
+            stdout: result.stdOut ? result.stdOut.substring(0, 100) : 'undefined',
+            stderr: result.stdErr ? result.stdErr.substring(0, 100) : 'undefined'
+        });
+        
+        if (result.exitCode !== 0) {
+            const errorMsg = result.stdErr || result.stdOut || 'Failed to get pods';
+            if (errorMsg.includes('Unable to connect') || errorMsg.includes('connection refused')) {
+                throw new Error('Cannot connect to Kubernetes cluster. Check your kubeconfig.');
+            } else if (errorMsg.includes('command not found') || errorMsg.includes('not found')) {
+                throw new Error('kubectl is not installed or not found in PATH');
+            } else {
+                throw new Error(errorMsg);
+            }
+        }
+        
+        // Validate stdout exists and is not empty or the string "undefined"
+        // Sometimes output might be in stderr even on success, so check both
+        let stdout = result.stdOut;
+        if (!stdout || stdout === 'undefined' || typeof stdout !== 'string' || stdout.trim() === '') {
+            // Try stderr as fallback (some tools output to stderr even on success)
+            if (result.stdErr && result.stdErr.trim() !== '' && result.stdErr !== 'undefined') {
+                stdout = result.stdErr;
+                console.log('Using stderr as output');
+            } else {
+                console.error('kubectl output:', { stdout: stdout, stderr: result.stdErr, exitCode: result.exitCode });
+                throw new Error('kubectl returned empty or invalid output. Check cluster connection.');
+            }
+        }
+        
+        // Try to parse JSON
+        let podsData;
+        try {
+            podsData = JSON.parse(stdout);
+        } catch (parseError) {
+            console.error('JSON parse error:', parseError);
+            console.error('kubectl stdout:', stdout);
+            console.error('kubectl stderr:', result.stdErr);
+            const preview = stdout.length > 200 ? stdout.substring(0, 200) + '...' : stdout;
+            throw new Error(`Failed to parse kubectl output: ${parseError.message}. Output preview: ${preview}`);
+        }
+        
+        const pods = podsData.items || [];
+        
+        fileList.innerHTML = '';
+        
+        if (pods.length === 0) {
+            fileList.innerHTML = '<div class="empty">No pods found</div>';
+            return;
+        }
+        
+        // Create pod items
+        pods.forEach(pod => {
+            const item = createPodItem(pod);
+            fileList.appendChild(item);
+        });
+        
+    } catch (err) {
+        console.error('Error loading pods:', err);
+        let errorMessage = err.message || 'Failed to load pods';
+        let helpText = 'Make sure kubectl is installed and configured';
+        
+        if (errorMessage.includes('not installed') || errorMessage.includes('not found')) {
+            helpText = 'Install kubectl (or minikube) and ensure it is in your PATH';
+        } else if (errorMessage.includes('connect') || errorMessage.includes('kubeconfig')) {
+            helpText = 'Configure kubectl with: kubectl config set-context or set KUBECONFIG environment variable';
+        }
+        
+        fileList.innerHTML = `<div class="error">Error: ${errorMessage}<br><small>${helpText}</small></div>`;
+    }
+}
+
+// Create pod icon
+function createPodIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z');
+    path.setAttribute('fill', '#9C27B0');
+    
+    svg.appendChild(path);
+    return svg;
+}
+
+// Create a pod item element
+function createPodItem(pod) {
+    const item = document.createElement('div');
+    item.className = 'pod-item';
+    
+    const icon = document.createElement('span');
+    icon.className = 'pod-icon';
+    icon.appendChild(createPodIcon());
+    
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    // Show namespace/pod-name format
+    const namespace = pod.metadata.namespace || 'default';
+    name.textContent = `${namespace}/${pod.metadata.name}`;
+    
+    const status = document.createElement('span');
+    status.className = 'file-size';
+    status.textContent = pod.status.phase || 'Unknown';
+    status.style.color = pod.status.phase === 'Running' ? '#4CAF50' : '#999';
+    
+    item.appendChild(icon);
+    item.appendChild(name);
+    item.appendChild(status);
+    
+    // Handle click
+    item.addEventListener('click', async () => {
+        // Remove previous selection
+        document.querySelectorAll('#rightFileList .pod-item').forEach(el => {
+            el.classList.remove('selected');
+        });
+        item.classList.add('selected');
+        
+        // Set selected pod and namespace, switch to filesystem mode
+        selectedPod = pod.metadata.name;
+        selectedPodNamespace = pod.metadata.namespace || 'default';
+        rightPanelMode = 'filesystem';
+        
+        // Update UI
+        updateRightPanelUI();
+        
+        // Load root directory of pod
+        await loadPodDirectory('/');
+    });
+    
+    return item;
+}
+
+// Load directory from pod using kubectl
+async function loadPodDirectory(path) {
+    const fileList = document.getElementById('rightFileList');
+    const pathText = document.getElementById('rightPath');
+    const upButton = document.querySelector('.btn-up[data-panel="right"]');
+    
+    fileList.innerHTML = '<div class="loading">Loading...</div>';
+    
+    try {
+        // Normalize path
+        if (!path || path === '') {
+            path = '/';
+        }
+        
+        // Find kubectl path (or minikube alternative)
+        const kubectlPath = await findKubectlPath();
+        if (!kubectlPath) {
+            throw new Error('kubectl or minikube is not installed or not found in PATH');
+        }
+        
+        // Execute kubectl exec to list directory
+        // Try multiple approaches for maximum compatibility
+        // Include namespace to ensure we're accessing the correct pod
+        const namespaceFlag = selectedPodNamespace ? `-n ${selectedPodNamespace}` : '';
+        
+        // Escape the path properly for shell
+        const escapedPath = path.replace(/'/g, "'\\''");
+        
+        // Try different command approaches in order of preference
+        const commandAttempts = [
+            // Method 1: Try ls -la (most detailed, works in most standard containers)
+            { cmd: `sh -c "ls -la '${escapedPath}'"`, name: 'ls -la via sh' },
+            // Method 2: Try direct ls (some containers have ls but not sh)
+            { cmd: `ls -la ${path}`, name: 'direct ls' },
+            // Method 3: Try find (works in minimal containers, outputs one per line)
+            { cmd: `sh -c "find '${escapedPath}' -maxdepth 1 -print 2>/dev/null"`, name: 'find via sh' },
+            // Method 4: Try shell globbing with for loop (outputs one per line - best for parsing)
+            { cmd: `sh -c "for f in '${escapedPath}'/* '${escapedPath}'/.*; do [ -e \"\$f\" ] && echo \"\$f\"; done"`, name: 'shell globbing for loop' },
+            // Method 5: Simple echo (last resort, outputs space-separated on one line)
+            { cmd: `sh -c "echo '${escapedPath}'/*"`, name: 'echo glob' }
+        ];
+        
+        let result = null;
+        let lastError = null;
+        
+        for (const attempt of commandAttempts) {
+            const command = `${kubectlPath} exec ${namespaceFlag} ${selectedPod} -- ${attempt.cmd}`.trim();
+            console.log(`Trying ${attempt.name}:`, command);
+            
+            try {
+                const attemptResult = await Neutralino.os.execCommand(command);
+                
+                if (attemptResult.exitCode === 0 && attemptResult.stdOut && attemptResult.stdOut.trim()) {
+                    result = attemptResult;
+                    console.log(`Success with ${attempt.name}`);
+                    break;
+                } else if (attemptResult.exitCode !== 127) {
+                    // Not a "command not found" error, might be a different issue
+                    lastError = attemptResult.stdErr || attemptResult.stdOut || 'Unknown error';
+                } else {
+                    // Command not found, try next method
+                    lastError = `Command not found (exit 127)`;
+                }
+            } catch (e) {
+                lastError = e.message;
+                continue;
+            }
+        }
+        
+        if (!result || result.exitCode !== 0) {
+            const errorMsg = result ? (result.stdErr || result.stdOut || 'Failed to list directory') : (lastError || 'All command attempts failed');
+            
+            if (errorMsg.includes('Unable to connect') || errorMsg.includes('connection refused')) {
+                throw new Error('Cannot connect to Kubernetes cluster. Check your kubeconfig.');
+            } else if (errorMsg.includes('command not found') && errorMsg.includes('kubectl')) {
+                throw new Error('kubectl is not installed or not found in PATH');
+            } else if (errorMsg.includes('pod') && errorMsg.includes('not found')) {
+                throw new Error(`Pod ${selectedPod} not found or no longer exists`);
+            } else {
+                throw new Error(`Cannot browse this pod. The container may not have standard Unix utilities (ls, sh, find) available. This is common with minimal/distroless container images. Error: ${errorMsg}`);
+            }
+        }
+        
+        // Parse output - handle different output formats
+        const output = result.stdOut.trim();
+        const entries = [];
+        
+        // Try to parse as ls -la format first
+        const lines = output.split('\n').filter(line => line.trim() && !line.startsWith('total'));
+        let parsedAsLs = false;
+        
+        for (const line of lines) {
+            const parts = line.trim().split(/\s+/);
+            // ls -la format: permissions links owner group size date time name
+            if (parts.length >= 9) {
+                const permissions = parts[0];
+                const name = parts.slice(8).join(' ');
+                
+                // Skip . and .. entries
+                if (name === '.' || name === '..') continue;
+                
+                const isDirectory = permissions.startsWith('d');
+                entries.push({
+                    name: name,
+                    type: isDirectory ? 'DIRECTORY' : 'FILE',
+                    permissions: permissions
+                });
+                parsedAsLs = true;
+            }
+        }
+        
+        // If not parsed as ls format, try parsing as simple file list (from find or echo)
+        if (!parsedAsLs) {
+            // Split by both newlines and spaces (shell globbing outputs space-separated on one line)
+            const allItems = [];
+            
+            // Check if output is newline-separated (one item per line) or space-separated (all on one line)
+            const lines = output.split('\n').filter(line => line.trim());
+            
+            // Detect format: if we have multiple lines, or single line that looks like a single path (starts with / and no spaces)
+            // vs space-separated (single line with multiple space-separated paths)
+            const isNewlineSeparated = lines.length > 1 || 
+                                      (lines.length === 1 && lines[0].trim().match(/^\/[^\s]+$/));
+            
+            console.log('Output format detection:', { 
+                totalLines: lines.length, 
+                firstLine: lines[0]?.substring(0, 100),
+                isNewlineSeparated 
+            });
+            
+            if (isNewlineSeparated) {
+                // Newline-separated (from for loop or find): each line is one item, don't split by spaces
+                for (const line of lines) {
+                    const trimmedLine = line.trim();
+                    if (trimmedLine && trimmedLine !== '') {
+                        allItems.push(trimmedLine);
+                    }
+                }
+                console.log('Treated as newline-separated, items:', allItems);
+            } else {
+                // Space-separated (from echo *): split by spaces
+                for (const line of lines) {
+                    const trimmedLine = line.trim();
+                    if (trimmedLine) {
+                        // Split by one or more whitespace characters
+                        const items = trimmedLine.split(/\s+/).filter(item => item && item.trim() && item !== '');
+                        console.log('Treated as space-separated, parsed line:', trimmedLine.substring(0, 100), '-> items:', items);
+                        allItems.push(...items);
+                    }
+                }
+            }
+            
+            console.log('All parsed items before processing:', allItems);
+            
+            for (const filePath of allItems) {
+                if (!filePath || !filePath.trim()) continue;
+                
+                // Extract just the filename from the path
+                let trimmedPath = filePath.trim();
+                
+                // Remove ALL leading and trailing slashes (handle multiple slashes)
+                trimmedPath = trimmedPath.replace(/^\/+|\/+$/g, '');
+                
+                // Split by slashes and get the last non-empty part
+                const pathParts = trimmedPath.split('/').filter(p => p && p !== '.' && p !== '..');
+                let name = pathParts[pathParts.length - 1] || trimmedPath;
+                
+                // Final cleanup: remove any remaining slashes from the name
+                name = name.replace(/^\/+|\/+$/g, '');
+                
+                // Skip . and .. entries and empty names
+                if (name === '.' || name === '..' || name === '' || !name) continue;
+                
+                console.log('Processing item:', filePath, '-> name:', name);
+                
+                // Try to determine if it's a directory
+                // For now, we'll try to detect by attempting to list it when clicked
+                // But we can make an educated guess: if it doesn't have an extension and looks like a directory name
+                const isLikelyDirectory = !name.includes('.') || 
+                                         name.match(/^(bin|boot|dev|etc|home|lib|proc|root|run|sbin|sys|tmp|usr|var)$/);
+                
+                entries.push({
+                    name: name,
+                    type: isLikelyDirectory ? 'DIRECTORY' : 'FILE',
+                    permissions: '?'
+                });
+            }
+        }
+        
+        // Remove duplicates and sort
+        const uniqueEntries = [];
+        const seen = new Set();
+        for (const entry of entries) {
+            if (!seen.has(entry.name)) {
+                seen.add(entry.name);
+                uniqueEntries.push(entry);
+            }
+        }
+        
+        // Convert entries to the format expected below
+        // Final cleanup: ensure all names are clean (no leading slashes)
+        const cleanedEntries = uniqueEntries.map(entry => ({
+            ...entry,
+            name: entry.name.replace(/^\/+/, '').trim()
+        }));
+        
+        const finalEntries = cleanedEntries.sort((a, b) => {
+            if (a.type === 'DIRECTORY' && b.type !== 'DIRECTORY') return -1;
+            if (a.type !== 'DIRECTORY' && b.type === 'DIRECTORY') return 1;
+            return a.name.localeCompare(b.name);
+        });
+        
+        console.log('Final entries after cleanup and sort:', finalEntries);
+        
+        // Update path display
+        updateBreadcrumb('right', path);
+        rightPath = path;
+        
+        // Enable/disable up button
+        if (upButton) {
+            upButton.disabled = path === '/';
+        }
+        
+        // Clear and populate file list
+        fileList.innerHTML = '';
+        
+        if (finalEntries.length === 0) {
+            fileList.innerHTML = '<div class="empty">Directory is empty</div>';
+            return;
+        }
+        
+        // Create file items
+        console.log('Creating file items from finalEntries:', finalEntries);
+        finalEntries.forEach((entry, index) => {
+            console.log(`Creating item ${index}:`, entry);
+            const item = createPodFileItem(entry, path);
+            fileList.appendChild(item);
+        });
+        console.log('Total items created:', finalEntries.length);
+        
+    } catch (err) {
+        console.error(`Error loading pod directory ${path}:`, err);
+        fileList.innerHTML = `<div class="error">Error: ${err.message || 'Failed to read directory'}</div>`;
+    }
+}
+
+// Create a file item for pod filesystem
+function createPodFileItem(entry, currentPath) {
+    const item = document.createElement('div');
+    item.className = `file-item ${entry.type === 'DIRECTORY' ? 'directory' : ''}`;
+    
+    const icon = document.createElement('span');
+    icon.className = `file-icon ${entry.type === 'DIRECTORY' ? 'folder-icon' : 'file-icon'}`;
+    
+    if (entry.type === 'DIRECTORY') {
+        icon.appendChild(createFolderIcon());
+    } else {
+        icon.appendChild(createFileIcon());
+    }
+    
+    const name = document.createElement('span');
+    name.className = 'file-name';
+    // Ensure name doesn't have leading slashes
+    const cleanName = entry.name.replace(/^\/+/, '');
+    name.textContent = cleanName;
+    console.log('Setting name textContent to:', cleanName, 'from entry.name:', entry.name);
+    
+    const size = document.createElement('span');
+    size.className = 'file-size';
+    size.textContent = entry.permissions || '';
+    
+    item.appendChild(icon);
+    item.appendChild(name);
+    item.appendChild(size);
+    
+    // Handle click
+    item.addEventListener('click', async () => {
+        if (entry.type === 'DIRECTORY') {
+            // Clear selection when navigating
+            selectedRightFile = null;
+            updateCopyButtons();
+            
+            // Navigate into directory
+            const newPath = currentPath === '/' 
+                ? `/${entry.name}` 
+                : `${currentPath}/${entry.name}`;
+            await loadPodDirectory(newPath);
+        } else {
+            // Select file
+            document.querySelectorAll('#rightFileList .file-item').forEach(el => {
+                el.classList.remove('selected');
+            });
+            item.classList.add('selected');
+            
+            // Store selected file path
+            const filePath = currentPath === '/' 
+                ? `/${entry.name}` 
+                : `${currentPath}/${entry.name}`;
+            selectedRightFile = filePath;
+            updateCopyButtons();
+        }
+    });
+    
+    // Handle double click for directories
+    if (entry.type === 'DIRECTORY') {
+        item.addEventListener('dblclick', async () => {
+            const newPath = currentPath === '/' 
+                ? `/${entry.name}` 
+                : `${currentPath}/${entry.name}`;
+            await loadPodDirectory(newPath);
+        });
+    }
+    
+    return item;
+}
+
+// Update right panel UI based on mode
+function updateRightPanelUI() {
+    const title = document.getElementById('rightPanelTitle');
+    const pathBar = document.getElementById('rightPathBar');
+    const connectBtn = document.getElementById('btnConnect');
+    const upButton = document.querySelector('.btn-up[data-panel="right"]');
+    const refreshBtn = document.querySelector('.btn-refresh[data-panel="right"]');
+    
+    if (rightPanelMode === 'filesystem' && selectedPod) {
+        const namespaceDisplay = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
+        title.textContent = `Pod: ${namespaceDisplay}${selectedPod}`;
+        pathBar.style.display = 'block';
+        connectBtn.style.display = 'flex';
+        if (upButton) upButton.style.display = 'flex';
+    } else {
+        title.textContent = 'Kubernetes Pods (All Namespaces)';
+        pathBar.style.display = 'none';
+        connectBtn.style.display = 'none';
+        if (upButton) upButton.style.display = 'none';
+    }
+    updateCopyButtons();
+}
+
+// Update copy button visibility based on current state
+function updateCopyButtons() {
+    const leftCopyBtn = document.querySelector('.btn-copy-right[data-panel="left"]');
+    const rightCopyBtn = document.querySelector('.btn-copy-left[data-panel="right"]');
+    
+    // Show right copy button (upload to pod) only when:
+    // - A file is selected in left panel
+    // - Right panel is in pod filesystem mode
+    if (leftCopyBtn) {
+        leftCopyBtn.style.display = (selectedLeftFile && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
+    }
+    
+    // Show left copy button (download from pod) only when:
+    // - A file is selected in right panel (pod filesystem)
+    // - Right panel is in pod filesystem mode
+    if (rightCopyBtn) {
+        rightCopyBtn.style.display = (selectedRightFile && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
+    }
+}
+
+// Setup copy button event handlers
+function setupCopyButtons() {
+    const leftCopyBtn = document.querySelector('.btn-copy-right[data-panel="left"]');
+    const rightCopyBtn = document.querySelector('.btn-copy-left[data-panel="right"]');
+    
+    if (leftCopyBtn) {
+        leftCopyBtn.addEventListener('click', async () => {
+            if (selectedLeftFile && selectedPod) {
+                await copyToPod(selectedLeftFile, rightPath);
+            }
+        });
+    }
+    
+    if (rightCopyBtn) {
+        rightCopyBtn.addEventListener('click', async () => {
+            if (selectedRightFile && selectedPod) {
+                await copyFromPod(selectedRightFile, leftPath);
+            }
+        });
+    }
+}
+
+// Show status message
+function showStatus(message, type = 'info', duration = 3000) {
+    const statusEl = document.getElementById('statusMessage');
+    if (!statusEl) return;
+    
+    statusEl.textContent = message;
+    statusEl.className = `status-message ${type}`;
+    statusEl.style.display = 'block';
+    
+    if (duration > 0) {
+        setTimeout(() => {
+            statusEl.style.display = 'none';
+        }, duration);
+    }
+}
+
+// Copy file from local filesystem to pod
+async function copyToPod(localFilePath, podDestinationPath) {
+    if (!selectedPod) {
+        showStatus('No pod selected', 'error');
+        return;
+    }
+    
+    try {
+        showStatus('Copying file to pod...', 'info', 0);
+        
+        // Find kubectl path
+        const kubectlPath = await findKubectlPath();
+        if (!kubectlPath) {
+            throw new Error('kubectl or minikube is not installed or not found in PATH');
+        }
+        
+        // Normalize pod destination path
+        let podPath = podDestinationPath || '/';
+        if (podPath === '/') {
+            // Extract filename from local path
+            const fileName = localFilePath.split('/').filter(p => p).pop();
+            podPath = `/${fileName}`;
+        } else {
+            // Ensure it's a directory path, append filename if needed
+            const fileName = localFilePath.split('/').filter(p => p).pop();
+            if (!podPath.endsWith('/')) {
+                podPath = `${podPath}/${fileName}`;
+            } else {
+                podPath = `${podPath}${fileName}`;
+            }
+        }
+        
+        // Build kubectl cp command
+        // Format: kubectl cp <local-path> <namespace>/<pod>:<pod-path>
+        const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
+        const command = `${kubectlPath} cp "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`;
+        
+        console.log('Copying to pod:', command);
+        const result = await Neutralino.os.execCommand(command);
+        
+        if (result.exitCode !== 0) {
+            const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
+            throw new Error(errorMsg);
+        }
+        
+        showStatus(`File copied to pod successfully: ${podPath}`, 'success');
+        
+        // Refresh pod directory to show new file
+        await loadPodDirectory(podDestinationPath || '/');
+        
+    } catch (err) {
+        console.error('Error copying to pod:', err);
+        showStatus(`Error: ${err.message || 'Failed to copy file to pod'}`, 'error');
+    }
+}
+
+// Copy file from pod to local filesystem
+async function copyFromPod(podFilePath, localDestinationPath) {
+    if (!selectedPod) {
+        showStatus('No pod selected', 'error');
+        return;
+    }
+    
+    try {
+        showStatus('Copying file from pod...', 'info', 0);
+        
+        // Find kubectl path
+        const kubectlPath = await findKubectlPath();
+        if (!kubectlPath) {
+            throw new Error('kubectl or minikube is not installed or not found in PATH');
+        }
+        
+        // Normalize local destination path
+        let localPath = localDestinationPath || '/';
+        if (localPath === '/') {
+            // Extract filename from pod path
+            const fileName = podFilePath.split('/').filter(p => p).pop();
+            localPath = `/${fileName}`;
+        } else {
+            // Ensure it's a directory path, append filename if needed
+            const fileName = podFilePath.split('/').filter(p => p).pop();
+            if (!localPath.endsWith('/')) {
+                localPath = `${localPath}/${fileName}`;
+            } else {
+                localPath = `${localPath}${fileName}`;
+            }
+        }
+        
+        // Build kubectl cp command
+        // Format: kubectl cp <namespace>/<pod>:<pod-path> <local-path>
+        const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
+        const command = `${kubectlPath} cp ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`;
+        
+        console.log('Copying from pod:', command);
+        const result = await Neutralino.os.execCommand(command);
+        
+        if (result.exitCode !== 0) {
+            const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
+            throw new Error(errorMsg);
+        }
+        
+        showStatus(`File copied from pod successfully: ${localPath}`, 'success');
+        
+        // Refresh local directory to show new file
+        await loadDirectory('left', localDestinationPath || '/');
+        
+    } catch (err) {
+        console.error('Error copying from pod:', err);
+        showStatus(`Error: ${err.message || 'Failed to copy file from pod'}`, 'error');
+    }
+}
+
+// Refresh button handlers
+document.querySelectorAll('.btn-refresh').forEach(btn => {
+    btn.addEventListener('click', async () => {
+        const panel = btn.getAttribute('data-panel');
+        
+        if (panel === 'right') {
+            if (rightPanelMode === 'pods') {
+                await loadPods();
+            } else if (rightPanelMode === 'filesystem' && selectedPod) {
+                await loadPodDirectory(rightPath);
+            }
+        } else {
+            const currentPath = panel === 'left' ? leftPath : rightPath;
+            await loadDirectory(panel, currentPath);
+        }
+    });
+});
+
+// Connect button handler (disconnect and go back to pods)
+document.getElementById('btnConnect').addEventListener('click', async () => {
+    selectedPod = null;
+    selectedPodNamespace = null;
+    rightPanelMode = 'pods';
+    rightPath = '/';
+    selectedRightFile = null;
+    updateRightPanelUI();
+    await loadPods();
+});
+
+// Add navigation: go up one level
+document.addEventListener('keydown', async (e) => {
+    if (e.key === 'Backspace' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+        // Determine which panel is active (could be improved with focus tracking)
+        const leftSelected = document.querySelector('#leftFileList .file-item.selected');
+        const rightSelected = document.querySelector('#rightFileList .file-item.selected');
+        
+        if (leftSelected || (!leftSelected && !rightSelected)) {
+            // Navigate left panel up
+            if (leftPath !== '/') {
+                const parentPath = leftPath.substring(0, leftPath.lastIndexOf('/')) || '/';
+                await loadDirectory('left', parentPath);
+            }
+        } else if (rightSelected) {
+            // Navigate right panel up
+            if (rightPanelMode === 'filesystem' && selectedPod) {
+                if (rightPath !== '/') {
+                    const parentPath = rightPath.substring(0, rightPath.lastIndexOf('/')) || '/';
+                    await loadPodDirectory(parentPath);
+                }
+            } else {
+                if (rightPath !== '/') {
+                    const parentPath = rightPath.substring(0, rightPath.lastIndexOf('/')) || '/';
+                    await loadDirectory('right', parentPath);
+                }
+            }
+        }
+    }
+});
+

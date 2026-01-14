@@ -1,0 +1,21 @@
+{
+  "name": "neutratest",
+  "version": "1.0.0",
+  "description": "A simple Neutralino.js hello world application",
+  "main": "resources/js/main.js",
+  "scripts": {
+    "start": "neu run",
+    "build": "neu build"
+  },
+  "keywords": [
+    "neutralino",
+    "desktop",
+    "app"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@neutralinojs/neu": "^10.0.0",
+    "sharp": "^0.34.5"
+  }
+}

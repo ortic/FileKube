@@ -1,0 +1,11 @@
+node_modules/
+dist/
+bin/
+.tmp/
+.neu/
+*.log
+.DS_Store
+*.swp
+*.swo
+*~
+
