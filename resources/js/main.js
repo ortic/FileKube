@@ -27,9 +27,9 @@ let selectedPodNamespace = null;
 let selectedContainer = null; // Selected container name for multi-container pods
 let rightPanelMode = 'pods'; // 'pods' or 'filesystem'
 
-// Selected files for copy operations
-let selectedLeftFile = null;
-let selectedRightFile = null;
+// Selected files for copy operations (arrays for multi-select)
+let selectedLeftFiles = [];
+let selectedRightFiles = [];
 
 // Handle window close
 Neutralino.events.on("windowClose", () => {
@@ -97,6 +97,15 @@ async function loadDirectory(panel, path) {
             return a.entry.localeCompare(b.entry);
         });
         
+        // Clear selection when loading new directory
+        if (panel === 'left') {
+            selectedLeftFiles = [];
+        } else {
+            selectedRightFiles = [];
+        }
+        updateCopyButtons();
+        updateSelectionCount(panel);
+        
         // Create file items
         entries.forEach(entry => {
             const item = createFileItem(entry, panel, path);
@@ -143,6 +152,107 @@ function createFileIcon() {
     return svg;
 }
 
+// Helper function to get file path from entry
+function getFilePath(entry, currentPath) {
+    return currentPath === '/' 
+        ? `/${entry.entry || entry.name}` 
+        : `${currentPath}/${entry.entry || entry.name}`;
+}
+
+// Helper function to handle multi-select for file items
+function handleFileSelection(item, filePath, panel, event) {
+    const selectedFiles = panel === 'left' ? selectedLeftFiles : selectedRightFiles;
+    const isShiftPressed = event.shiftKey;
+    const isCtrlPressed = event.ctrlKey || event.metaKey; // Support both Ctrl and Cmd
+    
+    if (isShiftPressed && selectedFiles.length > 0) {
+        // Range selection: select all files between last selected and current
+        const fileList = document.getElementById(`${panel}FileList`);
+        const allItems = Array.from(fileList.querySelectorAll('.file-item:not(.directory)'));
+        const currentIndex = allItems.indexOf(item);
+        
+        // Find the last selected item's index
+        let lastSelectedIndex = -1;
+        for (let i = allItems.length - 1; i >= 0; i--) {
+            if (allItems[i].classList.contains('selected')) {
+                lastSelectedIndex = i;
+                break;
+            }
+        }
+        
+        if (lastSelectedIndex >= 0) {
+            const start = Math.min(lastSelectedIndex, currentIndex);
+            const end = Math.max(lastSelectedIndex, currentIndex);
+            
+            // Clear previous selection
+            selectedFiles.length = 0;
+            allItems.forEach(el => el.classList.remove('selected'));
+            
+            // Select range
+            for (let i = start; i <= end; i++) {
+                const rangeItem = allItems[i];
+                if (!rangeItem.classList.contains('directory') && rangeItem.dataset.filePath) {
+                    rangeItem.classList.add('selected');
+                    const rangeFilePath = rangeItem.dataset.filePath;
+                    if (!selectedFiles.includes(rangeFilePath)) {
+                        selectedFiles.push(rangeFilePath);
+                    }
+                }
+            }
+        } else {
+            // No previous selection, just select this one
+            item.classList.add('selected');
+            selectedFiles.push(filePath);
+        }
+    } else if (isCtrlPressed) {
+        // Toggle individual selection
+        if (item.classList.contains('selected')) {
+            item.classList.remove('selected');
+            const index = selectedFiles.indexOf(filePath);
+            if (index > -1) {
+                selectedFiles.splice(index, 1);
+            }
+        } else {
+            item.classList.add('selected');
+            if (!selectedFiles.includes(filePath)) {
+                selectedFiles.push(filePath);
+            }
+        }
+    } else {
+        // Single selection: clear all and select this one
+        document.querySelectorAll(`#${panel}FileList .file-item`).forEach(el => {
+            el.classList.remove('selected');
+        });
+        selectedFiles.length = 0;
+        item.classList.add('selected');
+        if (!selectedFiles.includes(filePath)) {
+            selectedFiles.push(filePath);
+        }
+    }
+    
+    updateCopyButtons();
+    updateSelectionCount(panel);
+}
+
+// Update selection count display
+function updateSelectionCount(panel) {
+    const selectedFiles = panel === 'left' ? selectedLeftFiles : selectedRightFiles;
+    const count = selectedFiles.length;
+    
+    // Remove existing count badge if any (from body)
+    const existingBadge = document.body.querySelector('.selected-count-badge');
+    if (existingBadge) {
+        existingBadge.remove();
+    }
+    
+    if (count > 0) {
+        const badge = document.createElement('div');
+        badge.className = 'selected-count-badge';
+        badge.textContent = `${count} file${count !== 1 ? 's' : ''} selected`;
+        document.body.appendChild(badge);
+    }
+}
+
 // Create a file item element
 function createFileItem(entry, panel, currentPath) {
     const item = document.createElement('div');
@@ -171,16 +281,21 @@ function createFileItem(entry, panel, currentPath) {
     item.appendChild(name);
     item.appendChild(size);
     
+    // Store file path as data attribute for easier access
+    const filePath = getFilePath(entry, currentPath);
+    item.dataset.filePath = filePath;
+    
     // Handle click
-    item.addEventListener('click', async () => {
+    item.addEventListener('click', async (event) => {
         if (entry.type === 'DIRECTORY') {
             // Clear selection when navigating
             if (panel === 'left') {
-                selectedLeftFile = null;
+                selectedLeftFiles = [];
             } else {
-                selectedRightFile = null;
+                selectedRightFiles = [];
             }
             updateCopyButtons();
+            updateSelectionCount(panel);
             
             // Navigate into directory
             const newPath = currentPath === '/' 
@@ -188,24 +303,8 @@ function createFileItem(entry, panel, currentPath) {
                 : `${currentPath}/${entry.entry}`;
             await loadDirectory(panel, newPath);
         } else {
-            // Select file (toggle selection)
-            document.querySelectorAll(`#${panel}FileList .file-item`).forEach(el => {
-                el.classList.remove('selected');
-            });
-            item.classList.add('selected');
-            
-            // Store selected file path
-            const filePath = currentPath === '/' 
-                ? `/${entry.entry}` 
-                : `${currentPath}/${entry.entry}`;
-            
-            if (panel === 'left') {
-                selectedLeftFile = filePath;
-                updateCopyButtons();
-            } else {
-                selectedRightFile = filePath;
-                updateCopyButtons();
-            }
+            // Handle multi-select
+            handleFileSelection(item, filePath, panel, event);
         }
     });
     
@@ -217,6 +316,12 @@ function createFileItem(entry, panel, currentPath) {
                 : `${currentPath}/${entry.entry}`;
             await loadDirectory(panel, newPath);
         });
+    }
+    
+    // Restore selection state if this file was previously selected
+    const selectedFiles = panel === 'left' ? selectedLeftFiles : selectedRightFiles;
+    if (selectedFiles.includes(filePath)) {
+        item.classList.add('selected');
     }
     
     return item;
@@ -1044,6 +1149,11 @@ async function loadPodDirectory(path) {
         // Clear and populate file list
         fileList.innerHTML = '';
         
+        // Clear selection when loading new directory
+        selectedRightFiles = [];
+        updateCopyButtons();
+        updateSelectionCount('right');
+        
         if (finalEntries.length === 0) {
             fileList.innerHTML = '<div class="empty">Directory is empty</div>';
             return;
@@ -1093,12 +1203,17 @@ function createPodFileItem(entry, currentPath) {
     item.appendChild(name);
     item.appendChild(size);
     
+    // Store file path as data attribute
+    const filePath = getFilePath(entry, currentPath);
+    item.dataset.filePath = filePath;
+    
     // Handle click
-    item.addEventListener('click', async () => {
+    item.addEventListener('click', async (event) => {
         if (entry.type === 'DIRECTORY') {
             // Clear selection when navigating
-            selectedRightFile = null;
+            selectedRightFiles = [];
             updateCopyButtons();
+            updateSelectionCount('right');
             
             // Navigate into directory
             const newPath = currentPath === '/' 
@@ -1106,18 +1221,8 @@ function createPodFileItem(entry, currentPath) {
                 : `${currentPath}/${entry.name}`;
             await loadPodDirectory(newPath);
         } else {
-            // Select file
-            document.querySelectorAll('#rightFileList .file-item').forEach(el => {
-                el.classList.remove('selected');
-            });
-            item.classList.add('selected');
-            
-            // Store selected file path
-            const filePath = currentPath === '/' 
-                ? `/${entry.name}` 
-                : `${currentPath}/${entry.name}`;
-            selectedRightFile = filePath;
-            updateCopyButtons();
+            // Handle multi-select
+            handleFileSelection(item, filePath, 'right', event);
         }
     });
     
@@ -1129,6 +1234,11 @@ function createPodFileItem(entry, currentPath) {
                 : `${currentPath}/${entry.name}`;
             await loadPodDirectory(newPath);
         });
+    }
+    
+    // Restore selection state if this file was previously selected
+    if (selectedRightFiles.includes(filePath)) {
+        item.classList.add('selected');
     }
     
     return item;
@@ -1164,17 +1274,17 @@ function updateCopyButtons() {
     const rightCopyBtn = document.querySelector('.btn-copy-left[data-panel="right"]');
     
     // Show right copy button (upload to pod) only when:
-    // - A file is selected in left panel
+    // - At least one file is selected in left panel
     // - Right panel is in pod filesystem mode
     if (leftCopyBtn) {
-        leftCopyBtn.style.display = (selectedLeftFile && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
+        leftCopyBtn.style.display = (selectedLeftFiles.length > 0 && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
     }
     
     // Show left copy button (download from pod) only when:
-    // - A file is selected in right panel (pod filesystem)
+    // - At least one file is selected in right panel (pod filesystem)
     // - Right panel is in pod filesystem mode
     if (rightCopyBtn) {
-        rightCopyBtn.style.display = (selectedRightFile && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
+        rightCopyBtn.style.display = (selectedRightFiles.length > 0 && rightPanelMode === 'filesystem' && selectedPod) ? 'flex' : 'none';
     }
 }
 
@@ -1185,16 +1295,16 @@ function setupCopyButtons() {
     
     if (leftCopyBtn) {
         leftCopyBtn.addEventListener('click', async () => {
-            if (selectedLeftFile && selectedPod) {
-                await copyToPod(selectedLeftFile, rightPath);
+            if (selectedLeftFiles.length > 0 && selectedPod) {
+                await copyToPod(selectedLeftFiles, rightPath);
             }
         });
     }
     
     if (rightCopyBtn) {
         rightCopyBtn.addEventListener('click', async () => {
-            if (selectedRightFile && selectedPod) {
-                await copyFromPod(selectedRightFile, leftPath);
+            if (selectedRightFiles.length > 0 && selectedPod) {
+                await copyFromPod(selectedRightFiles, leftPath);
             }
         });
     }
@@ -1216,127 +1326,259 @@ function showStatus(message, type = 'info', duration = 3000) {
     }
 }
 
-// Copy file from local filesystem to pod
-async function copyToPod(localFilePath, podDestinationPath) {
+// Show progress dialog for file copying
+function showProgressDialog(title, totalFiles) {
+    // Remove existing progress dialog if any
+    const existing = document.getElementById('copyProgressDialog');
+    if (existing) {
+        existing.remove();
+    }
+    
+    const dialog = document.createElement('div');
+    dialog.id = 'copyProgressDialog';
+    dialog.className = 'copy-progress-dialog';
+    dialog.innerHTML = `
+        <div class="copy-progress-content">
+            <h4>${title}</h4>
+            <div class="copy-progress-info">
+                <span id="copyProgressText">Preparing...</span>
+                <span id="copyProgressCount">0 / ${totalFiles}</span>
+            </div>
+            <div class="copy-progress-bar-container">
+                <div class="copy-progress-bar" id="copyProgressBar"></div>
+            </div>
+            <div class="copy-progress-file-list" id="copyProgressFileList"></div>
+        </div>
+    `;
+    document.body.appendChild(dialog);
+    
+    return {
+        update: (current, total, fileName, status) => {
+            const progressText = document.getElementById('copyProgressText');
+            const progressCount = document.getElementById('copyProgressCount');
+            const progressBar = document.getElementById('copyProgressBar');
+            const fileList = document.getElementById('copyProgressFileList');
+            
+            if (progressText) progressText.textContent = fileName || `Copying file ${current} of ${total}...`;
+            if (progressCount) progressCount.textContent = `${current} / ${total}`;
+            if (progressBar) {
+                const percentage = (current / total) * 100;
+                progressBar.style.width = `${percentage}%`;
+            }
+            
+            if (fileList && fileName) {
+                const fileItem = document.createElement('div');
+                fileItem.className = `copy-progress-file-item ${status || 'pending'}`;
+                fileItem.innerHTML = `
+                    <span class="copy-progress-file-name">${fileName}</span>
+                    <span class="copy-progress-file-status">${status === 'success' ? '✓' : status === 'error' ? '✗' : '...'}</span>
+                `;
+                fileList.appendChild(fileItem);
+                fileList.scrollTop = fileList.scrollHeight;
+            }
+        },
+        close: () => {
+            const dialog = document.getElementById('copyProgressDialog');
+            if (dialog) {
+                dialog.remove();
+            }
+        }
+    };
+}
+
+// Copy file(s) from local filesystem to pod
+async function copyToPod(localFilePaths, podDestinationPath) {
     if (!selectedPod) {
         showStatus('No pod selected', 'error');
         return;
     }
     
+    // Handle both single file (string) and multiple files (array)
+    const files = Array.isArray(localFilePaths) ? localFilePaths : [localFilePaths];
+    
+    if (files.length === 0) {
+        showStatus('No files selected', 'error');
+        return;
+    }
+    
+    // Find kubectl path
+    const kubectlPath = await findKubectlPath();
+    if (!kubectlPath) {
+        showStatus('kubectl or minikube is not installed or not found in PATH', 'error');
+        return;
+    }
+    
+    // Show progress dialog
+    const progress = showProgressDialog('Copying files to pod', files.length);
+    
+    const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
+    const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
+    const quotedKubectlPath = quotePath(kubectlPath);
+    
+    let successCount = 0;
+    let errorCount = 0;
+    
     try {
-        showStatus('Copying file to pod...', 'info', 0);
-        
-        // Find kubectl path
-        const kubectlPath = await findKubectlPath();
-        if (!kubectlPath) {
-            throw new Error('kubectl or minikube is not installed or not found in PATH');
-        }
-        
-        // Normalize pod destination path
-        let podPath = podDestinationPath || '/';
-        if (podPath === '/') {
-            // Extract filename from local path
+        for (let i = 0; i < files.length; i++) {
+            const localFilePath = files[i];
             const fileName = localFilePath.split('/').filter(p => p).pop();
-            podPath = `/${fileName}`;
-        } else {
-            // Ensure it's a directory path, append filename if needed
-            const fileName = localFilePath.split('/').filter(p => p).pop();
-            if (!podPath.endsWith('/')) {
-                podPath = `${podPath}/${fileName}`;
-            } else {
-                podPath = `${podPath}${fileName}`;
+            
+            progress.update(i, files.length, fileName, 'pending');
+            
+            try {
+                // Normalize pod destination path
+                let podPath = podDestinationPath || '/';
+                if (podPath === '/') {
+                    podPath = `/${fileName}`;
+                } else {
+                    if (!podPath.endsWith('/')) {
+                        podPath = `${podPath}/${fileName}`;
+                    } else {
+                        podPath = `${podPath}${fileName}`;
+                    }
+                }
+                
+                // Build kubectl cp command
+                const flags = containerFlag ? containerFlag : '';
+                const command = flags 
+                    ? `${quotedKubectlPath} cp ${flags} "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim()
+                    : `${quotedKubectlPath} cp "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim();
+                
+                console.log('Copying to pod:', command);
+                const result = await Neutralino.os.execCommand(command);
+                
+                if (result.exitCode !== 0) {
+                    const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
+                    throw new Error(errorMsg);
+                }
+                
+                successCount++;
+                progress.update(i + 1, files.length, fileName, 'success');
+            } catch (err) {
+                errorCount++;
+                console.error(`Error copying ${fileName} to pod:`, err);
+                progress.update(i + 1, files.length, fileName, 'error');
             }
         }
         
-        // Build kubectl cp command
-        // Format: kubectl cp <local-path> <namespace>/<pod>:<pod-path> -c <container>
-        const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
-        const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
-        const quotedKubectlPath = quotePath(kubectlPath);
-        // Build command with proper spacing
-        const flags = containerFlag ? containerFlag : '';
-        const command = flags 
-            ? `${quotedKubectlPath} cp ${flags} "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim()
-            : `${quotedKubectlPath} cp "${localFilePath}" ${namespacePrefix}${selectedPod}:${podPath}`.trim();
+        // Close progress dialog after a short delay
+        setTimeout(() => {
+            progress.close();
+            
+            if (errorCount === 0) {
+                showStatus(`Successfully copied ${successCount} file(s) to pod`, 'success');
+            } else if (successCount > 0) {
+                showStatus(`Copied ${successCount} file(s), ${errorCount} failed`, 'error');
+            } else {
+                showStatus(`Failed to copy ${errorCount} file(s)`, 'error');
+            }
+        }, 1000);
         
-        console.log('Copying to pod:', command);
-        const result = await Neutralino.os.execCommand(command);
-        
-        if (result.exitCode !== 0) {
-            const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
-            throw new Error(errorMsg);
-        }
-        
-        showStatus(`File copied to pod successfully: ${podPath}`, 'success');
-        
-        // Refresh pod directory to show new file
+        // Refresh pod directory to show new files
         await loadPodDirectory(podDestinationPath || '/');
         
     } catch (err) {
-        console.error('Error copying to pod:', err);
-        showStatus(`Error: ${err.message || 'Failed to copy file to pod'}`, 'error');
+        progress.close();
+        console.error('Error in copy operation:', err);
+        showStatus(`Error: ${err.message || 'Failed to copy files to pod'}`, 'error');
     }
 }
 
-// Copy file from pod to local filesystem
-async function copyFromPod(podFilePath, localDestinationPath) {
+// Copy file(s) from pod to local filesystem
+async function copyFromPod(podFilePaths, localDestinationPath) {
     if (!selectedPod) {
         showStatus('No pod selected', 'error');
         return;
     }
     
+    // Handle both single file (string) and multiple files (array)
+    const files = Array.isArray(podFilePaths) ? podFilePaths : [podFilePaths];
+    
+    if (files.length === 0) {
+        showStatus('No files selected', 'error');
+        return;
+    }
+    
+    // Find kubectl path
+    const kubectlPath = await findKubectlPath();
+    if (!kubectlPath) {
+        showStatus('kubectl or minikube is not installed or not found in PATH', 'error');
+        return;
+    }
+    
+    // Show progress dialog
+    const progress = showProgressDialog('Copying files from pod', files.length);
+    
+    const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
+    const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
+    const quotedKubectlPath = quotePath(kubectlPath);
+    
+    let successCount = 0;
+    let errorCount = 0;
+    
     try {
-        showStatus('Copying file from pod...', 'info', 0);
-        
-        // Find kubectl path
-        const kubectlPath = await findKubectlPath();
-        if (!kubectlPath) {
-            throw new Error('kubectl or minikube is not installed or not found in PATH');
-        }
-        
-        // Normalize local destination path
-        let localPath = localDestinationPath || '/';
-        if (localPath === '/') {
-            // Extract filename from pod path
+        for (let i = 0; i < files.length; i++) {
+            const podFilePath = files[i];
             const fileName = podFilePath.split('/').filter(p => p).pop();
-            localPath = `/${fileName}`;
-        } else {
-            // Ensure it's a directory path, append filename if needed
-            const fileName = podFilePath.split('/').filter(p => p).pop();
-            if (!localPath.endsWith('/')) {
-                localPath = `${localPath}/${fileName}`;
-            } else {
-                localPath = `${localPath}${fileName}`;
+            
+            progress.update(i, files.length, fileName, 'pending');
+            
+            try {
+                // Normalize local destination path
+                let localPath = localDestinationPath || '/';
+                if (localPath === '/') {
+                    localPath = `/${fileName}`;
+                } else {
+                    if (!localPath.endsWith('/')) {
+                        localPath = `${localPath}/${fileName}`;
+                    } else {
+                        localPath = `${localPath}${fileName}`;
+                    }
+                }
+                
+                // Build kubectl cp command
+                const flags = containerFlag ? containerFlag : '';
+                const command = flags
+                    ? `${quotedKubectlPath} cp ${flags} ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim()
+                    : `${quotedKubectlPath} cp ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim();
+                
+                console.log('Copying from pod:', command);
+                const result = await Neutralino.os.execCommand(command);
+                
+                if (result.exitCode !== 0) {
+                    const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
+                    throw new Error(errorMsg);
+                }
+                
+                successCount++;
+                progress.update(i + 1, files.length, fileName, 'success');
+            } catch (err) {
+                errorCount++;
+                console.error(`Error copying ${fileName} from pod:`, err);
+                progress.update(i + 1, files.length, fileName, 'error');
             }
         }
         
-        // Build kubectl cp command
-        // Format: kubectl cp <namespace>/<pod>:<pod-path> <local-path> -c <container>
-        const namespacePrefix = selectedPodNamespace ? `${selectedPodNamespace}/` : '';
-        const containerFlag = selectedContainer ? `-c ${selectedContainer}` : '';
-        const quotedKubectlPath = quotePath(kubectlPath);
-        // Build command with proper spacing
-        const flags = containerFlag ? containerFlag : '';
-        const command = flags
-            ? `${quotedKubectlPath} cp ${flags} ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim()
-            : `${quotedKubectlPath} cp ${namespacePrefix}${selectedPod}:${podFilePath} "${localPath}"`.trim();
+        // Close progress dialog after a short delay
+        setTimeout(() => {
+            progress.close();
+            
+            if (errorCount === 0) {
+                showStatus(`Successfully copied ${successCount} file(s) from pod`, 'success');
+            } else if (successCount > 0) {
+                showStatus(`Copied ${successCount} file(s), ${errorCount} failed`, 'error');
+            } else {
+                showStatus(`Failed to copy ${errorCount} file(s)`, 'error');
+            }
+        }, 1000);
         
-        console.log('Copying from pod:', command);
-        const result = await Neutralino.os.execCommand(command);
-        
-        if (result.exitCode !== 0) {
-            const errorMsg = result.stdErr || result.stdOut || 'Failed to copy file';
-            throw new Error(errorMsg);
-        }
-        
-        showStatus(`File copied from pod successfully: ${localPath}`, 'success');
-        
-        // Refresh local directory to show new file
+        // Refresh local directory to show new files
         await loadDirectory('left', localDestinationPath || '/');
         
     } catch (err) {
-        console.error('Error copying from pod:', err);
-        showStatus(`Error: ${err.message || 'Failed to copy file from pod'}`, 'error');
+        progress.close();
+        console.error('Error in copy operation:', err);
+        showStatus(`Error: ${err.message || 'Failed to copy files from pod'}`, 'error');
     }
 }
 
